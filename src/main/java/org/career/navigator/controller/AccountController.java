@@ -1,12 +1,9 @@
 package org.career.navigator.controller;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import org.career.navigator.dto.LoginRequest;
-import org.career.navigator.dto.RegisterRequest;
-import org.career.navigator.model.User;
+import com.google.gson.*;
 import org.career.navigator.service.AccountService;
 import spark.*;
+import java.sql.SQLException;
 import java.util.Map;
 
 public class AccountController {
@@ -19,78 +16,88 @@ public class AccountController {
     }
 
     public void registerRoutes(Service http) {
-        http.post("/auth/register", this::register);
-        http.post("/auth/login", this::login);
-        http.before("/profile", this::authorize);
-        http.get("/profile", this::profile);
+        http.before((req, res) -> {
+            String path = req.pathInfo();
+            if (!req.requestMethod().equals("OPTIONS") && !path.equals("/auth/register")
+                    && !path.equals("/auth/login") && !path.equals("/health")) authorize(req);
+        });
+        http.post("/auth/register", (req, res) -> {
+            JsonObject data = body(req);
+            var terms = data.get("termsAccepted");
+            boolean accepted = terms != null && terms.isJsonPrimitive()
+                    && terms.getAsJsonPrimitive().isBoolean() && terms.getAsBoolean();
+            boolean created = accounts.register(text(data, "name"), text(data, "email"), text(data, "password"),
+                    text(data, "passwordConfirmation"), accepted);
+            res.status(created ? 201 : 409);
+            return message(created ? "Registration successful" : "User already exists");
+        });
+        http.post("/auth/login", (req, res) -> {
+            JsonObject data = body(req);
+            String token = accounts.login(text(data, "email"), text(data, "password"));
+            if (token == null) throw Spark.halt(401, message("Invalid email or password"));
+            return gson.toJson(Map.of("message", "Login successful", "token", token));
+        });
+        http.get("/profile", (req, res) -> {
+            var profile = accounts.profile(req.attribute("email"));
+            if (profile == null) throw Spark.halt(404, message("User not found"));
+            return gson.toJson(profile);
+        });
         http.put("/profile", this::update);
+        http.get("/skills/assessment", (req, res) -> gson.toJson(Map.of("assessments",
+                accounts.assessments(req.attribute("email")))));
+        http.put("/skills/assessment", (req, res) -> {
+            JsonObject data = body(req);
+            if (!accounts.assess(req.attribute("email"), integer(data, "skillId"), integer(data, "level")))
+                throw Spark.halt(404, message("User or skill not found"));
+            return message("Skill assessment saved");
+        });
     }
 
-    private String message(Response res, int status, String text) {
-        res.status(status);
-        return gson.toJson(Map.of("message", text));
+    private String update(Request req, Response res) throws SQLException {
+        JsonObject data = body(req);
+        boolean byId = data.has("targetRoleId");
+        if (byId && data.has("targetRole")) throw new IllegalArgumentException("Choose one role field");
+        Integer role = byId && !data.get("targetRoleId").isJsonNull() ? integer(data, "targetRoleId") : null;
+        if (!accounts.update(req.attribute("email"), optional(data,"name"), optional(data,"grade"),
+                byId || data.has("targetRole"), role, optional(data,"targetRole")))
+            throw Spark.halt(404, message("User not found"));
+        return message("Profile updated");
     }
 
-    private String register(Request req, Response res) {
-        RegisterRequest data = gson.fromJson(req.body(), RegisterRequest.class);
-        if (data == null || data.name == null || data.name.isBlank() || data.email == null
-                || data.email.isBlank() || data.password == null || data.password.length() < 8) {
-            return message(res, 400, "Invalid registration data");
-        }
-        if (!accounts.register(data)) {
-            return message(res, 409, "User already exists");
-        }
-        return message(res, 201, "Registration successful");
-    }
-
-    private String login(Request req, Response res) {
-        LoginRequest data = gson.fromJson(req.body(), LoginRequest.class);
-        if (data == null || data.email == null || data.email.isBlank()
-                || data.password == null || data.password.isBlank()) {
-            return message(res, 400, "Invalid login data");
-        }
-        String token = accounts.login(data);
-        if (token == null) {
-            return message(res, 401, "Invalid email or password");
-        }
-        return gson.toJson(Map.of("message", "Login successful", "token", token));
-    }
-
-    private void authorize(Request req, Response res) {
-        if ("OPTIONS".equals(req.requestMethod())) {
-            return;
-        }
+    private void authorize(Request req) {
         String header = req.headers("Authorization");
-        if (header == null || !header.startsWith("Bearer ")) {
-            throw Spark.halt(401, gson.toJson(Map.of("message", "Unauthorized")));
-        }
+        if (header == null || !header.startsWith("Bearer ")) throw Spark.halt(401, message("Unauthorized"));
         String email = accounts.tokenEmail(header.substring(7));
-        if (email == null) {
-            throw Spark.halt(401, gson.toJson(Map.of("message", "Invalid token")));
-        }
+        if (email == null) throw Spark.halt(401, message("Invalid token"));
         req.attribute("email", email);
     }
 
-    private String profile(Request req, Response res) {
-        User user = accounts.profile(req.attribute("email"));
-        if (user == null) {
-            return message(res, 404, "User not found");
-        }
-        return gson.toJson(Map.of("name", user.name, "email", user.email,
-                "grade", user.grade, "targetRole", user.targetRole));
+    private JsonObject body(Request req) {
+        JsonElement data = JsonParser.parseString(req.body());
+        if (!data.isJsonObject()) throw new IllegalArgumentException("Expected a JSON object");
+        return data.getAsJsonObject();
     }
 
-    private String update(Request req, Response res) {
-        JsonObject data = gson.fromJson(req.body(), JsonObject.class);
-        String grade = field(data, "grade");
-        String role = field(data, "targetRole");
-        if (!accounts.updateProfile(req.attribute("email"), grade, role)) {
-            return message(res, 404, "User not found");
-        }
-        return message(res, 200, "Profile updated");
+    private String optional(JsonObject data, String key) {
+        return data.has(key) ? text(data,key) : null;
     }
 
-    private String field(JsonObject data, String key) {
-        return data != null && data.has(key) ? data.get(key).getAsString() : null;
+    private String text(JsonObject data, String key) {
+        var value = data.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
+            throw new IllegalArgumentException("Expected string: " + key);
+        return value.getAsString();
     }
+
+    private int integer(JsonObject data, String key) {
+        var value = data.get(key);
+        if (value == null || !value.isJsonPrimitive()) throw new IllegalArgumentException("Expected integer: " + key);
+        try {
+            return Integer.parseInt(value.getAsString());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Expected integer: " + key);
+        }
+    }
+
+    private String message(String text) { return gson.toJson(Map.of("message", text)); }
 }

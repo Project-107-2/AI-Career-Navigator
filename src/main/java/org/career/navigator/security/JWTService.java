@@ -12,7 +12,7 @@ public class JWTService {
     private final Algorithm algorithm;
 
     public JWTService() {
-        algorithm = Algorithm.HMAC256("career-navigator-secret");
+        algorithm = Algorithm.HMAC256(org.career.navigator.Database.required("JWT_SECRET"));
     }
 
     public String createToken(String email) {

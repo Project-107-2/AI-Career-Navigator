@@ -22,7 +22,7 @@ public class RoleStatsService {
         this.stats = stats;
     }
 
-    public RoleStats find(long id) throws IOException, InterruptedException {
+    public RoleStats find(long id) throws IOException, InterruptedException, java.sql.SQLException {
         Role role = roles.findById(id);
         if (role == null) {
             return null;
