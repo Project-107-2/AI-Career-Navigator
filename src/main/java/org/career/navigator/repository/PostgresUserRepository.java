@@ -8,7 +8,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
-/** Хранит пользователей в PostgreSQL (таблица users, см. db/schema.sql). */
+/** Хранит пользователей в PostgreSQL (таблица users, см. sql/01-schema.sql). */
 public class PostgresUserRepository implements UserRepository {
 
     private final String url;
