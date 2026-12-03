@@ -58,7 +58,7 @@ public class VacancySyncScheduler {
     this(
         roleRepository,
         statsService,
-        role -> trudvsemClient.searchAll(role.getSearchQueries(), 50),
+        role -> trudvsemClient.searchAll(role.getSearchQueries(), 100).stream().limit(100).toList(),
         storage,
         DEFAULT_INITIAL_DELAY_MS,
         TimeUnit.HOURS.toMillis(resolveIntervalHours()),

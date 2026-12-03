@@ -1,11 +1,11 @@
 package org.career.navigator.repository;
 import org.career.navigator.model.User;
 
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class InMemoryUserRepository implements UserRepository {
 
-    private final HashMap<String, User> users = new HashMap<>();
+    private final ConcurrentHashMap<String, User> users = new ConcurrentHashMap<>();
 
     @Override
     public void save(User user) {

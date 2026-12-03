@@ -78,10 +78,13 @@ public final class Database {
         if (dotEnvCache != null) {
             return dotEnvCache;
         }
-        Path envFile = Path.of(".env");
+        dotEnvCache=readEnv(Path.of(".env"));
+        return dotEnvCache;
+    }
+
+    static Map<String,String> readEnv(Path envFile) {
         if (!Files.isRegularFile(envFile)) {
-            dotEnvCache = Collections.emptyMap();
-            return dotEnvCache;
+            return Collections.emptyMap();
         }
         Map<String, String> parsed = new HashMap<>();
         try {
@@ -96,8 +99,8 @@ public final class Database {
                 }
                 String k = line.substring(0, eq).trim();
                 String v = line.substring(eq + 1).trim();
-                if ((v.startsWith(""") && v.endsWith("""))
-                        || (v.startsWith("'") && v.endsWith("'"))) {
+                if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\""))
+                        || (v.startsWith("'") && v.endsWith("'")))) {
                     v = v.substring(1, v.length() - 1);
                 }
                 parsed.put(k, v);
@@ -105,7 +108,6 @@ public final class Database {
         } catch (IOException ignored) {
             // Если .env недоступен для чтения, используем только System.getenv
         }
-        dotEnvCache = Collections.unmodifiableMap(parsed);
-        return dotEnvCache;
+        return Collections.unmodifiableMap(parsed);
     }
 }

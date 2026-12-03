@@ -1,4 +1,5 @@
 package org.career.navigator;
+import org.career.navigator.security.JWTService;
 
 import org.junit.jupiter.api.Test;
 

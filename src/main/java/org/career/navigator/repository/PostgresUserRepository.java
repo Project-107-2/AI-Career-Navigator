@@ -29,13 +29,13 @@ public class PostgresUserRepository implements UserRepository {
     @Override
     public void save(User u) {
         String sql = """
-                INSERT INTO users (name, email, password_hash, grade, target_role)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO users (name, email, password_hash, grade, target_role_id)
+                VALUES (?, ?, ?, ?, (SELECT id FROM roles WHERE name=?))
                 ON CONFLICT (email) DO UPDATE SET
                     name = EXCLUDED.name,
                     password_hash = EXCLUDED.password_hash,
                     grade = EXCLUDED.grade,
-                    target_role = EXCLUDED.target_role
+                    target_role_id = EXCLUDED.target_role_id
                 """;
         try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, u.name);
@@ -51,7 +51,7 @@ public class PostgresUserRepository implements UserRepository {
 
     @Override
     public User findByEmail(String email) {
-        String sql = "SELECT name, email, password_hash, grade, target_role FROM users WHERE email = ?";
+        String sql = "SELECT u.name,u.email,u.password_hash,u.grade,r.name AS target_role FROM users u LEFT JOIN roles r ON r.id=u.target_role_id WHERE u.email=?";
         try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, email);
             try (ResultSet rs = ps.executeQuery()) {

@@ -5,14 +5,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MainTest {
+    private final org.career.navigator.service.AccountService accounts = new org.career.navigator.service.AccountService(null, null, null);
 
     @Test
     void correctPasswordIsValid() {
         String hash =
-                Main.hashPassword("12345678");
+                accounts.hashPassword("12345678");
 
         boolean result =
-                Main.checkPassword(
+                accounts.checkPassword(
                         "12345678",
                         hash
                 );
@@ -23,10 +24,10 @@ class MainTest {
     @Test
     void wrongPasswordIsInvalid() {
         String hash =
-                Main.hashPassword("12345678");
+                accounts.hashPassword("12345678");
 
         boolean result =
-                Main.checkPassword(
+                accounts.checkPassword(
                         "wrongpassword",
                         hash
                 );
@@ -37,10 +38,10 @@ class MainTest {
     @Test
     void samePasswordsHaveDifferentHashes() {
         String first =
-                Main.hashPassword("12345678");
+                accounts.hashPassword("12345678");
 
         String second =
-                Main.hashPassword("12345678");
+                accounts.hashPassword("12345678");
 
         assertNotEquals(first, second);
     }

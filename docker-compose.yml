@@ -1,7 +1,8 @@
+name: career-navigator-backend
+
 services:
   postgres:
     image: postgres:18
-    container_name: career-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-career_navigator}
@@ -19,21 +20,20 @@ services:
       retries: 20
 
   backend:
-    profiles: ["full"]
     build: .
-    container_name: career-backend
     restart: unless-stopped
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-career_navigator}
       DB_USER: ${POSTGRES_USER:-career}
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      PASSWORD_PEPPER: ${PASSWORD_PEPPER:-}
-      JWT_SECRET: ${JWT_SECRET:-}
+      PASSWORD_PEPPER: ${PASSWORD_PEPPER:?Set PASSWORD_PEPPER}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
     ports:
-      - "127.0.0.1:4567:4567"
+      - "127.0.0.1:${API_PORT:-4567}:4567"
     depends_on:
       postgres:
         condition: service_healthy
+
 
 volumes:
   career_pgdata:

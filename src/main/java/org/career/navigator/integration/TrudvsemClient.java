@@ -19,7 +19,7 @@ import java.util.Map;
 
 /** Клиент открытого API «Работа России» (trudvsem.ru). Ключ не нужен. */
 public class TrudvsemClient {
-    private static final String BASE = "https://opendata.trudvsem.ru/api/v1";
+    private final String base;
     private static final String USER_AGENT = "vacancy-stats/0.1";
 
     private final HttpClient http = HttpClient.newHttpClient();
@@ -27,6 +27,11 @@ public class TrudvsemClient {
     private final SkillCatalog catalog;
 
     public TrudvsemClient(SkillCatalog catalog) {
+        this(catalog,"https://opendata.trudvsem.ru/api/v1");
+    }
+
+    public TrudvsemClient(SkillCatalog catalog,String base) {
+        this.base=base;
         this.catalog = catalog;
     }
 
@@ -86,7 +91,8 @@ public class TrudvsemClient {
     }
 
     private String get(String path) throws IOException, InterruptedException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(BASE + path))
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(java.time.Duration.ofSeconds(15))
                 .header("User-Agent", USER_AGENT)
                 .GET()
                 .build();

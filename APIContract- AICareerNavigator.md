@@ -1,206 +1,56 @@
-# API Contract — AI Career Navigator
+# AI Career Navigator · HTTP API
 
-**Base URL:** `http://localhost:4567`
+Локальный адрес по умолчанию `http://localhost:4567`. Сервер принимает и возвращает JSON. Для всех маршрутов, кроме `GET /health`, регистрации, входа и CORS preflight, передавайте `Authorization: Bearer <token>`. JWT действует один час. При 401 фронтенд возвращает пользователя на экран входа. Для выхода удалите токен на клиенте.
 
-Все запросы и ответы используют формат JSON, если не указано иное.
+## Аккаунт, цель и каталог
 
-## 1. Регистрация
+| Метод и путь | Запрос | Результат |
+|---|---|---|
+| POST /auth/register | `{"name":"Аня","email":"anna@example.org","password":"password1","passwordConfirmation":"password1","termsAccepted":true}` | 201, при занятом email 409 |
+| POST /auth/login | email, password | 200, поля `token` и `message`. Неверные данные дают 401 |
+| GET /profile | — | name, email, grade, targetRoleId, targetRoleName, targetRole |
+| PUT /profile | Любая комбинация name, grade и targetRoleId. Например `{"grade":"Junior","targetRoleId":1}`. Значение null снимает цель | 200. Грейды Student, Junior, Middle, Senior |
+| GET /roles | Необязательный фильтр category | `{"roles":[…]}` |
+| GET /roles/:id | — | Роль и массив skills с id, name, requiredLevel |
+| GET /skills | — | `{"skills":[…]}` |
+| GET /skills/catalog | — | Навыки с синонимами |
+| GET /skills/normalize?q=SQL | — | Канонический навык или 404 |
+| GET /skills/graph | — | nodes и edges. Связь from → to ведёт от предпосылки к зависимому навыку |
+| PUT /skills/assessment | `{"skillId":3,"level":2}` | 200, повторное сохранение обновляет оценку. Шкала 1–5 |
+| GET /skills/assessment | — | `{"assessments":[…]}` для текущего пользователя |
+| GET /match?roleId=1 | — | roleId, matchPercentage, missingSkills |
 
-`POST /auth/register`
+## Карта, материалы и план
 
-Создаёт нового пользователя.
+* `GET /plan` возвращает цель (roleId, role), текущий процент readiness, mastered, remainingSteps и массив steps в порядке приоритета. Шаг содержит skillId, name, requiredLevel, currentLevel, selfLevel, confirmedLevel, gap, demand (доля 0–1), gainPercent (процентные пункты), topics, materials и status (mastered, learning, next или later). Для карты сгруппируйте next и later как «предстоит». До выбора цели сервер возвращает 400.
+* afterThreeSteps показывает готовность после освоения трёх первых незакрытых шагов. materialMinutes — суммарное время материалов оставшихся шагов, estimatedWeeks — ориентир по этому объёму при weeklyHours часах в неделю.
+* `GET /learning/skills/:id` возвращает skill, categories, topics, materials и progress. Для навыка вне текущей роли progress равен null. Для навыка роли есть gainPercent.
+* `GET /materials` принимает необязательные skillId, q и format, возвращает `{"materials":[…]}`. Поиск охватывает название материала, навык и тему. Форматы: documentation, course, article, book, video, practice. У материала есть id, skillId, skill, title, url, format и minutes.
+* `GET /dashboard` возвращает план, profile и market целевой роли. Короткий совет запрашивается отдельно через `GET /recommendation` (поле advice), чтобы основной экран открывался и при недоступности модели.
 
-**Request:**
-```json
-{
-  "name": "Alena",
-  "email": "alena@example.com",
-  "password": "12345678"
-}
-```
+## Тестирование навыка
 
-**Success — `201 Created`:**
-```json
-{
-  "message": "Registration successful"
-}
-```
+1. `POST /tests` с `{"skillId":3}` запускает базовый тест по справочнику. Для вопросов от модели отправьте `POST /tests/generate` с `{"skillId":3,"difficulty":"medium"}`. Поддерживаются easy, medium и hard.
+2. Ответ 201 содержит attemptId и массив questions. В каждом элементе есть prompt и четыре строки options. Фронтенд хранит выбор при переходе между вопросами.
+3. `POST /tests/:id/submit` принимает `{"answers":[1,0]}`: один индекс 0–3 на каждый вопрос, в исходном порядке. Ответ содержит correct, total, passed, confirmedLevel. Проходной порог 70%, уровни для сложностей 2, 3, 5 соответственно. Для неуспешной попытки confirmedLevel равен 0. Повторная отправка возвращает сохранённый результат. Для пересдачи создайте новую попытку.
+4. После отправки обновите /match и /plan. В зачёт идёт лучший успешный тест. При наличии самооценки засчитывается меньшее из самооценки и результата. Чужая попытка возвращает 404.
 
-**Errors:**
-- `400` — некорректные или отсутствующие данные.
-- `409` — пользователь с таким email уже существует.
+## Рынок
 
-## 2. Авторизация
+| Маршрут | Данные |
+|---|---|
+| GET /roles/:id/stats | roleId, vacancyCount, salaryMedian, currency и skills с count и share. Медиана может быть null |
+| GET /roles/:id/history | roleId, roleName и snapshots по датам |
+| GET /market/compare | roles с id, name, readiness, snapshotDate, vacancyCount, salaryMedian, salaryGrowth, vacancyGrowth и topSkills. Выберите нужные строки на клиенте |
+| GET /sync/status | Состояние фонового обновления |
+| POST /sync/run | 202 при запуске фонового обновления, 200 если оно уже идёт |
 
-`POST /auth/login`
+Рост измеряется в процентах. Без подходящего исторического снимка рост равен null. Возвращайте на экран «нет данных» для null. Значение 0 означает измеренный ноль.
 
-Выполняет вход пользователя.
+## Подключение модели
 
-**Request:**
-```json
-{
-  "email": "alena@example.com",
-  "password": "12345678"
-}
-```
+Сокомандник реализует интерфейс `org.career.navigator.integration.LearningAssistant` и указывает полное имя класса в файле `src/main/resources/META-INF/services/org.career.navigator.integration.LearningAssistant`. Метод questions получает название навыка и сложность, возвращает список QuizQuestion (prompt, четыре уникальных options, правильный индекс answer). Метод advice получает ближайшие навыки из плана. Ключи и настройка провайдера остаются на сервере. До подключения реализации оба вызова модели возвращают HTTP 503. Проверку ответов и хранение попыток выполняет бэкенд.
 
-**Success — `200 OK`:**
-```json
-{
-  "message": "Login successful"
-}
-```
+## Дополнительный карьерный профиль
 
-**Errors:**
-- `400` — некорректные данные.
-- `401` — неверный email или пароль.
-
-**Примечание:** после подключения JWT успешный ответ должен дополнительно содержать токен авторизации.
-
-## 3. Получение профиля
-
-`GET /profile`
-
-Возвращает информацию об авторизованном пользователе.
-
-**Headers:**
-```http
-Authorization: Bearer <token>
-```
-
-**Success — `200 OK`:**
-```json
-{
-  "name": "Alena",
-  "email": "alena@example.com"
-}
-```
-
-**Errors:**
-- `401` — пользователь не авторизован.
-
-## 4. Получение списка навыков
-
-`GET /skills`
-
-Возвращает список доступных навыков.
-
-**Success — `200 OK`:**
-```json
-{
-  "skills": [
-    "Java",
-    "Spring",
-    "PostgreSQL",
-    "Kafka"
-  ]
-}
-```
-
-## 5. Получение списка карьерных ролей
-
-`GET /roles`
-
-Возвращает список доступных профессиональных ролей.
-
-**Success — `200 OK`:**
-```json
-{
-  "roles": [
-    {
-      "id": 1,
-      "name": "Java Developer",
-      "description": "Backend developer"
-    },
-    {
-      "id": 2,
-      "name": "Frontend Developer",
-      "description": "Frontend developer"
-    }
-  ]
-}
-```
-
-## 6. Получение информации о карьерной роли
-
-`GET /roles/{id}`
-
-Возвращает информацию о выбранной роли и необходимых для неё навыках.
-
-**Success — `200 OK`:**
-```json
-{
-  "id": 1,
-  "name": "Java Developer",
-  "description": "Backend developer",
-  "skills": [
-    {
-      "id": 1,
-      "name": "Java",
-      "requiredLevel": 4
-    },
-    {
-      "id": 2,
-      "name": "SQL",
-      "requiredLevel": 3
-    }
-  ]
-}
-```
-
-**Errors:**
-- `404` — роль не найдена.
-
-## 7. Расчёт соответствия пользователя карьерной роли
-
-`GET /roles/{id}/match`
-
-Рассчитывает соответствие навыков авторизованного пользователя требованиям выбранной роли.
-
-Для расчёта используются:
-- самооценка пользователя;
-- подтверждённые результаты тестирования;
-- требуемые уровни навыков для выбранной роли.
-
-**Headers:**
-```http
-Authorization: Bearer <token>
-```
-
-**Success — `200 OK`:**
-```json
-{
-  "roleId": 1,
-  "matchPercentage": 71.43,
-  "missingSkills": [
-    {
-      "skillId": 2,
-      "skillName": "SQL",
-      "currentLevel": 1,
-      "requiredLevel": 3
-    }
-  ]
-}
-```
-
-**Errors:**
-- `401` — пользователь не авторизован.
-- `404` — роль не найдена.
-
-## Общие правила
-
-- Формат запросов и ответов: JSON.
-- При ошибке возвращается соответствующий HTTP-статус и JSON с полем `message`.
-- CORS настроен для разработки.
-- Регистрация и авторизация на текущем этапе могут использовать временное хранилище в памяти.
-- JWT и проверка авторизации защищённых endpoints планируются на следующем этапе.
-- Защищённые endpoints используют заголовок `Authorization: Bearer <token>`.
-- Идентификатор пользователя для защищённых операций определяется по токену авторизации.
-- Уровни навыков должны быть согласованы между фронтендом и бэкендом.
-
-## Примечания по реализации
-
-- Эндпоинты `/roles`, `/roles/{id}` и `/roles/{id}/match` являются проектируемыми и требуют реализации или проверки в Spark.
-- Формат ответа `/skills` сохраняет первоначальный вариант контракта.
-- Формат ответа `/auth/login` будет дополнен JWT после реализации авторизации.
-- Структура ответов должна быть согласована с фронтендом до интеграции.
+`PUT /profile/career` сохраняет resume, currentRole, experienceYears, skills (строка) и desiredSalary. Числа неотрицательные. `GET /profile/career` возвращает эти поля и название целевой роли из основного профиля, а до первого сохранения — 404. Обе операции используют пользователя из JWT.
