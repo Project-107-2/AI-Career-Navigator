@@ -24,8 +24,11 @@ public class OllamaClient {
 
     private static final String SYSTEM_PROMPT = """
         Составляй технические тесты на русском языке. Возвращай только JSON:
-        {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0}]}
-        Количество вопросов задаёт пользователь. correctIndex — индекс от 0 до 3.
+        {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy"}]}
+        Состав набора задаётся в запросе. correctIndex — индекс от 0 до 3.
+        difficulty каждого вопроса: easy, medium или hard. Не добавляй баллы в JSON.
+        Для смешанного теста создай ровно 6 вопросов: 2 easy, 2 medium, 2 hard.
+        Сложности должны различаться по требуемому рассуждению, а не только по метке.
 
         Каждый вопрос содержит все условия и имеет ровно один правильный вариант.
         Проверь каждый из четырёх вариантов: правильный верен, остальные неверны.
@@ -65,17 +68,24 @@ public class OllamaClient {
             throw new IllegalArgumentException("Question count must be between 1 and 15");
         }
 
+        String normalizedDifficulty = normalizeDifficulty(difficulty);
+        if ("mixed".equals(normalizedDifficulty) && count != 6) {
+            throw new IllegalArgumentException("A mixed test must contain exactly six questions");
+        }
+
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("stream", false);
         if (model.toLowerCase(Locale.ROOT).startsWith("qwen3")) {
             body.addProperty("think", false);
         }
-        body.add("format", buildQuestionsSchema(count));
+        body.add("format", buildQuestionsSchema(count, normalizedDifficulty));
 
         // Starting point for evaluation, not a guarantee of factual correctness.
         JsonObject options = new JsonObject();
         options.addProperty("temperature", 0.3);
+        options.addProperty("num_ctx", 4096);
+        options.addProperty("num_predict", 3072);
         body.add("options", options);
 
         JsonArray messages = new JsonArray();
@@ -85,12 +95,12 @@ public class OllamaClient {
                 + "анализ одного полного фрагмента кода, варианты — результаты его выполнения."));
             messages.add(message("assistant", javaExample()));
         }
-        messages.add(message("user", buildUserPrompt(skillName, difficulty, count)));
+        messages.add(message("user", buildUserPrompt(skillName, normalizedDifficulty, count)));
         body.add("messages", messages);
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
             .uri(URI.create(baseUrl + "/api/chat"))
-            .timeout(Duration.ofSeconds(120))
+            .timeout(Duration.ofSeconds(300))
             .header("Content-Type", "application/json; charset=UTF-8")
             .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body)));
 
@@ -119,14 +129,33 @@ public class OllamaClient {
             }
             if (root.has("done_reason")
                 && "length".equals(root.get("done_reason").getAsString())) {
-                throw new IOException("Ollama response was truncated; try fewer questions");
+                throw new IOException("Ollama response was truncated; no test was created");
             }
             JsonObject reply = root.getAsJsonObject("message");
             String content = requiredString(reply, "content");
-            return parseQuestions(content, count);
+            if (root.has("done") && !root.get("done").getAsBoolean()) {
+                throw new IOException("Ollama response is not complete");
+            }
+            return parseQuestions(content, count, normalizedDifficulty);
         } catch (RuntimeException e) {
             throw new IOException("Invalid response envelope from Ollama", e);
         }
+    }
+
+    public List<TestQuestion> generateMixedQuestions(String skillName)
+        throws IOException, InterruptedException {
+        return generateQuestions(skillName, "mixed", 6);
+    }
+
+    private static String normalizeDifficulty(String difficulty) {
+        if (difficulty == null || difficulty.isBlank()) return "medium";
+        return switch (difficulty.trim().toLowerCase(Locale.ROOT)) {
+            case "mixed" -> "mixed";
+            case "easy", "лёгкая", "легкая" -> "easy";
+            case "medium", "средняя" -> "medium";
+            case "hard", "сложная" -> "hard";
+            default -> throw new IllegalArgumentException("Invalid difficulty");
+        };
     }
 
     private static JsonObject message(String role, String content) {
@@ -153,6 +182,7 @@ public class OllamaClient {
         options.add("Ошибка компиляции");
         question.add("options", options);
         question.addProperty("correctIndex", 0);
+        question.addProperty("difficulty", "medium");
         JsonArray questions = new JsonArray();
         questions.add(question);
         JsonObject root = new JsonObject();
@@ -161,9 +191,19 @@ public class OllamaClient {
     }
 
     private static String buildUserPrompt(String skillName, String difficulty, int count) {
-        String normalized = difficulty == null ? "medium"
-            : difficulty.trim().toLowerCase(Locale.ROOT);
+        String normalized = normalizeDifficulty(difficulty);
         String requirements = switch (normalized) {
+            case "mixed" -> """
+                Это единый смешанный тест: ровно 2 easy, 2 medium и 2 hard.
+                Сначала 2 лёгких, затем 2 средних, затем 2 сложных вопроса.
+                easy: один базовый механизм и один короткий шаг рассуждения.
+                medium: анализ кода или конкретной практической ситуации,
+                а не узнавание термина. Нужны несколько связанных шагов.
+                hard: взаимодействие двух механизмов и существенное граничное условие.
+                Сложность определяется задачей, а не редкой терминологией.
+                Во всех вопросах используй разные проверяемые ситуации.
+                В поле difficulty явно укажи уровень соответствующего вопроса.
+                """;
             case "easy", "лёгкая", "легкая" -> """
                 Уровень easy: простая задача на один базовый механизм.
                 """;
@@ -179,7 +219,10 @@ public class OllamaClient {
         };
 
         String prompt = "Навык: " + skillName.trim() + ".\n"
-            + "Создай ровно " + count + " вопросов.\n" + requirements;
+            + "Создай ровно " + count + " вопросов.\n" + requirements
+            + "Пиши кратко; фрагмент кода — не более 12 строк.\n"
+            + ("mixed".equals(normalized) ? ""
+                : "У каждого вопроса difficulty=\"" + normalized + "\".\n");
 
         if ("java".equalsIgnoreCase(skillName.trim())) {
             var topics = new ArrayList<>(List.of(
@@ -200,15 +243,34 @@ public class OllamaClient {
                 + "Объяви все используемые классы, поля и методы. Код пиши без Markdown.\n"
                 + "Условия должны исключать несколько правильных ответов.\n"
                 + "План набора: по одному вопросу на каждую тему в указанном порядке.\n";
-            for (int i = 0; i < count; i++) {
-                prompt += (i + 1) + ". " + topics.get(i) + ".\n";
+            if ("mixed".equals(normalized)) {
+                var easy = new ArrayList<>(List.of("целочисленное деление",
+                    "базовые операции со строками", "индексы массива", "распаковка null"));
+                var medium = new ArrayList<>(List.of("Arrays.asList и изменение списка",
+                    "ленивые операции Stream", "выбор перегруженного метода",
+                    "Optional.orElse и Optional.orElseGet"));
+                var hard = new ArrayList<>(List.of("изменяемый ключ и поиск в HashMap",
+                    "try-with-resources и подавленные исключения",
+                    "порядок инициализации и переопределённый метод",
+                    "wildcard в generics и допустимые операции"));
+                Collections.shuffle(easy);
+                Collections.shuffle(medium);
+                Collections.shuffle(hard);
+                prompt += "1. easy: " + easy.get(0) + ".\n2. easy: " + easy.get(1)
+                    + ".\n3. medium: " + medium.get(0) + ".\n4. medium: " + medium.get(1)
+                    + ".\n5. hard: " + hard.get(0) + ".\n6. hard: " + hard.get(1) + ".\n";
+            } else {
+                for (int i = 0; i < count; i++) {
+                    prompt += (i + 1) + ". " + topics.get(i) + ".\n";
+                }
+                prompt += "Сложность каждой темы адаптируй к заданному уровню.\n";
             }
-            prompt += "Сложность каждой темы адаптируй к заданному уровню.\n";
         }
         return prompt;
     }
 
-    private List<TestQuestion> parseQuestions(String content, int expectedCount) throws IOException {
+    private List<TestQuestion> parseQuestions(String content, int expectedCount, String difficulty)
+        throws IOException {
         try {
             JsonObject parsed = JsonParser.parseString(content).getAsJsonObject();
             JsonArray array = parsed.getAsJsonArray("questions");
@@ -220,6 +282,11 @@ public class OllamaClient {
             Set<String> seenQuestions = new HashSet<>();
             for (int i = 0; i < array.size(); i++) {
                 JsonObject item = array.get(i).getAsJsonObject();
+                String questionDifficulty = requiredString(item, "difficulty");
+                if (!Set.of("easy", "medium", "hard").contains(questionDifficulty)
+                    || (!"mixed".equals(difficulty) && !difficulty.equals(questionDifficulty))) {
+                    throw new IOException("Unexpected question difficulty");
+                }
                 String text = requiredString(item, "question");
                 validateDisplayText(text, "question", 2500);
                 if (text.codePoints().noneMatch(cp ->
@@ -263,7 +330,15 @@ public class OllamaClient {
                 for (int originalIndex : order) {
                     shuffled.add(options.get(originalIndex));
                 }
-                result.add(new TestQuestion(text, List.copyOf(shuffled), order.indexOf(correctIndex)));
+                result.add(new TestQuestion(text, List.copyOf(shuffled),
+                    order.indexOf(correctIndex), questionDifficulty));
+            }
+            if ("mixed".equals(difficulty)) {
+                for (String level : List.of("easy", "medium", "hard")) {
+                    if (result.stream().filter(q -> level.equals(q.difficulty())).count() != 2) {
+                        throw new IOException("A mixed test must contain exactly two questions per difficulty");
+                    }
+                }
             }
             return List.copyOf(result);
         } catch (RuntimeException e) {
@@ -312,7 +387,7 @@ public class OllamaClient {
         }
     }
 
-    private static JsonObject buildQuestionsSchema(int count) {
+    private static JsonObject buildQuestionsSchema(int count, String difficulty) {
         JsonObject stringType = new JsonObject();
         stringType.addProperty("type", "string");
         stringType.addProperty("minLength", 1);
@@ -328,15 +403,27 @@ public class OllamaClient {
         indexType.addProperty("minimum", 0);
         indexType.addProperty("maximum", 3);
 
+        JsonObject difficultyType = new JsonObject();
+        difficultyType.addProperty("type", "string");
+        JsonArray allowedDifficulties = new JsonArray();
+        if ("mixed".equals(difficulty)) {
+            for (String level : List.of("easy", "medium", "hard")) allowedDifficulties.add(level);
+        } else {
+            allowedDifficulties.add(difficulty);
+        }
+        difficultyType.add("enum", allowedDifficulties);
+
         JsonObject questionProps = new JsonObject();
         questionProps.add("question", stringType);
         questionProps.add("options", optionsSchema);
         questionProps.add("correctIndex", indexType);
+        questionProps.add("difficulty", difficultyType);
 
         JsonArray questionRequired = new JsonArray();
         questionRequired.add("question");
         questionRequired.add("options");
         questionRequired.add("correctIndex");
+        questionRequired.add("difficulty");
 
         JsonObject itemSchema = new JsonObject();
         itemSchema.addProperty("type", "object");

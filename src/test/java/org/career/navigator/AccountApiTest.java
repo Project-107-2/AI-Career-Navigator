@@ -1,8 +1,13 @@
 package org.career.navigator;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.career.navigator.dto.TestQuestion;
+import org.career.navigator.integration.OllamaClient;
 import org.career.navigator.integration.TrudvsemClient;
+import org.career.navigator.service.SkillTestService;
 import org.career.navigator.model.Vacancy;
 import org.career.navigator.repository.SkillCatalog;
 import org.career.navigator.security.JWTService;
@@ -12,6 +17,7 @@ import spark.Service;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -48,10 +54,27 @@ public class AccountApiTest {
             }
         }, new org.career.navigator.integration.LearningAssistant() {
             public List<org.career.navigator.dto.QuizQuestion> questions(String skill,String difficulty) {
-                return java.util.stream.IntStream.range(0,5).mapToObj(index -> new org.career.navigator.dto.QuizQuestion(
-                    skill+" "+index,List.of("A","B","C","D"),1)).toList();
+                throw new AssertionError("Legacy question generation must not be used");
             }
             public String advice(List<String> nextSkills) { return "Изучи Java"; }
+        }, deterministicTests());
+    }
+
+    /** Fixed questions exercise the real API/scoring without requiring Ollama or Tuna. */
+    private static SkillTestService deterministicTests() {
+        var gson = new Gson();
+        return new SkillTestService(new OllamaClient("http://127.0.0.1:1", "test-fixture", gson) {
+            @Override
+            public List<TestQuestion> generateMixedQuestions(String skillName) {
+                List<String> levels = List.of("easy", "easy", "medium", "medium", "hard", "hard");
+                List<TestQuestion> questions = new ArrayList<>();
+                for (int i = 0; i < levels.size(); i++) {
+                    questions.add(new TestQuestion(
+                        "Контрольный вопрос " + i + " по навыку " + skillName,
+                        List.of("A", "B", "C", "D"), 1, levels.get(i)));
+                }
+                return List.copyOf(questions);
+            }
         });
     }
 
@@ -223,20 +246,15 @@ public class AccountApiTest {
         json(request("PUT","/profile/career",career.toString(),token),200);
         assertEquals("Java Developer",json(request("GET","/profile/career","",token),200).get("targetRole").getAsString());
         json(request("GET","/profile/career","",other),404);
-        var basic=json(request("POST","/tests","{\"skillId\":1}",token),201);
-        assertEquals(2,basic.getAsJsonArray("questions").size());
-        json(request("POST","/tests","{\"skillId\":1,\"difficulty\":\"weird\"}",token),400);
-        json(request("POST","/tests","{\"skillId\":0}",token),404);
-        var generated=json(request("POST","/tests/generate","{\"skillId\":1,\"difficulty\":\"hard\"}",token),201);
-        var question=generated.getAsJsonArray("questions").get(0).getAsJsonObject();
-        assertFalse(question.has("answer")); assertEquals(4,question.getAsJsonArray("options").size());
-        String submit="/tests/"+generated.get("attemptId").getAsString()+"/submit";
-        String answers="{\"answers\":[1,1,1,1,1]}";
-        json(request("POST",submit,answers,other),404);
-        json(request("POST",submit,"{\"answers\":[1]}",token),400);
-        var result=json(request("POST",submit,answers,token),200);
-        assertEquals(5,result.get("confirmedLevel").getAsInt());
-        assertEquals(result,json(request("POST",submit,answers,token),200));
+        // Persisted learning progress is a separate concern from in-memory AI attempts.
+        // Seed a completed result directly; the removed /tests routes are no longer used.
+        try (var db = Database.connect(); var statement = db.prepareStatement("""
+                INSERT INTO skill_test_results(user_id,skill_id,score,confirmed_level,passed)
+                SELECT id,1,100,5,true FROM users WHERE email=?
+                """)) {
+            statement.setString(1, "learning@example.org");
+            assertEquals(1, statement.executeUpdate());
+        }
         assertTrue(json(request("GET","/plan","",token),200).get("readiness").getAsDouble()>0);
         assertFalse(json(request("GET","/market/compare","",token),200).getAsJsonArray("roles").isEmpty());
     }
@@ -250,5 +268,116 @@ public class AccountApiTest {
             json(request("GET",path,"",token),400);
         for(String path:List.of("/skills/normalize?q=unknown-skill","/roles/99999/history"))
             json(request("GET",path,"",token),404);
+    }
+
+    @Test
+    void ordinaryAndLegacyGeneratedTestRoutesAreRemoved() throws Exception {
+        String token = register("removed-tests@example.org");
+        for (String path : List.of("/tests", "/tests/generate",
+                "/tests/00000000-0000-0000-0000-000000000001/submit")) {
+            // Spark's default 404 body may be HTML, so assert the status without JSON parsing.
+            assertEquals(404, request("POST", path,
+                "{\"skillId\":1,\"answers\":[1,1]}", token).statusCode(), path);
+        }
+    }
+
+    @Test
+    void mixedAiTestsValidateRequestsAndKeepAnswersPrivate() throws Exception {
+        String token = register("mixed-api@example.org");
+        String other = register("mixed-private@example.org");
+        json(request("POST", "/ai/tests/generate", "{\"skillId\":1}", null), 401);
+        json(request("POST", "/ai/tests/generate", "{}", token), 400);
+        json(request("POST", "/ai/tests/generate", "{\"skillId\":1.5}", token), 400);
+        json(request("POST", "/ai/tests/generate", "{\"skillId\":99999}", token), 404);
+
+        var generated = json(request("POST", "/ai/tests/generate",
+            "{\"skillId\":1,\"difficulty\":\"easy\",\"questionCount\":2}", token), 200);
+        assertEquals("mixed", generated.get("difficulty").getAsString());
+        assertEquals(10.0, generated.get("maxScore").getAsDouble());
+        var questions = generated.getAsJsonArray("questions");
+        assertEquals(6, questions.size());
+        int easy = 0, medium = 0, hard = 0;
+        double maximum = 0;
+        for (int i = 0; i < questions.size(); i++) {
+            var question = questions.get(i).getAsJsonObject();
+            assertEquals(i, question.get("index").getAsInt());
+            assertEquals(4, question.getAsJsonArray("options").size());
+            assertFalse(question.has("answer"));
+            assertFalse(question.has("correctIndex"));
+            double points = question.get("points").getAsDouble();
+            switch (question.get("difficulty").getAsString()) {
+                case "easy" -> { easy++; assertEquals(1.0, points); }
+                case "medium" -> { medium++; assertEquals(1.5, points); }
+                case "hard" -> { hard++; assertEquals(2.5, points); }
+                default -> fail("Unexpected question difficulty");
+            }
+            maximum += points;
+        }
+        assertEquals(2, easy);
+        assertEquals(2, medium);
+        assertEquals(2, hard);
+        assertEquals(10.0, maximum);
+
+        String submit = "/ai/tests/" + generated.get("testId").getAsString() + "/submit";
+        String answers = "{\"answers\":[1,1,1,1,1,1]}";
+        json(request("POST", submit, answers, other), 404);
+        json(request("POST", submit, "{\"answers\":[1]}", token), 400);
+        json(request("POST", submit, "{\"answers\":[1,1,1,1,1,1.5]}", token), 400);
+        json(request("POST", submit, "{\"answers\":[1,1,1,1,1,4]}", token), 400);
+        var result = json(request("POST", submit, answers, token), 200);
+        assertEquals(6, result.get("totalQuestions").getAsInt());
+        assertEquals(6, result.get("correctAnswers").getAsInt());
+        assertEquals(10.0, result.get("score").getAsDouble());
+        assertEquals(100.0, result.get("percentage").getAsDouble());
+        assertEquals(5, result.get("confirmedLevel").getAsInt());
+        assertEquals(5, result.get("bestLevel").getAsInt());
+        assertTrue(result.get("passed").getAsBoolean());
+        json(request("POST", submit, answers, token), 404);
+        assertEquals(5, json(request("GET", "/ai/tests/results", "", token), 200)
+            .getAsJsonObject("levels").get("1").getAsInt());
+        assertTrue(json(request("GET", "/ai/tests/results", "", other), 200)
+            .getAsJsonObject("levels").isEmpty());
+    }
+
+    @Test
+    void mixedAiTestWeightsAndLevelBoundariesCoverAllAnswerCombinations() throws Exception {
+        String token = register("mixed-weights@example.org");
+        int[] halfPoints = {2, 2, 3, 3, 5, 5};
+        int best = 0;
+        for (int mask = 0; mask < 64; mask++) {
+            var generated = json(request("POST", "/ai/tests/generate", "{\"skillId\":1}", token), 200);
+            JsonArray answers = new JsonArray();
+            int earned = 0;
+            for (int i = 0; i < 6; i++) {
+                boolean correct = (mask & (1 << i)) != 0;
+                answers.add(correct ? 1 : 0);
+                if (correct) earned += halfPoints[i];
+            }
+            JsonObject body = new JsonObject();
+            body.add("answers", answers);
+            // Client-supplied scores and levels must not override server calculations.
+            body.addProperty("score", 10);
+            body.addProperty("confirmedLevel", 5);
+            var result = json(request("POST", "/ai/tests/" + generated.get("testId").getAsString()
+                + "/submit", body.toString(), token), 200);
+            int level = earned / 4;
+            best = Math.max(best, level);
+            assertEquals(6, result.get("totalQuestions").getAsInt(), "mask=" + mask);
+            assertEquals(Integer.bitCount(mask), result.get("correctAnswers").getAsInt(), "mask=" + mask);
+            assertEquals(earned / 2.0, result.get("score").getAsDouble(), "mask=" + mask);
+            assertEquals(10.0, result.get("maxScore").getAsDouble(), "mask=" + mask);
+            assertEquals(earned * 5.0, result.get("percentage").getAsDouble(), "mask=" + mask);
+            assertEquals(level, result.get("confirmedLevel").getAsInt(), "mask=" + mask);
+            assertEquals(level > 0, result.get("passed").getAsBoolean(), "mask=" + mask);
+            assertEquals(best, result.get("bestLevel").getAsInt(), "mask=" + mask);
+        }
+
+        var last = json(request("POST", "/ai/tests/generate", "{\"skillId\":1}", token), 200);
+        var skipped = json(request("POST", "/ai/tests/" + last.get("testId").getAsString() + "/submit",
+            "{\"answers\":[null,null,null,null,null,null]}", token), 200);
+        assertEquals(0.0, skipped.get("score").getAsDouble());
+        assertEquals(0, skipped.get("confirmedLevel").getAsInt());
+        assertFalse(skipped.get("passed").getAsBoolean());
+        assertEquals(5, skipped.get("bestLevel").getAsInt());
     }
 }

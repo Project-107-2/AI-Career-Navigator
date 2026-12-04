@@ -29,6 +29,14 @@ public class Main {
     static void start(Service http, TrudvsemClient vacancies,
         LearningAssistant assistant)
         throws java.sql.SQLException {
+        start(http, vacancies, assistant, null);
+    }
+
+    // Tests can supply fixed questions without calling a real Ollama server.
+    // Normal startup goes through the overload above and uses the configured client.
+    static void start(Service http, TrudvsemClient vacancies,
+        LearningAssistant assistant, SkillTestService testService)
+        throws java.sql.SQLException {
         Gson gson = new com.google.gson.GsonBuilder()
             .serializeNulls().create();
 
@@ -60,7 +68,9 @@ public class Main {
         var learningController = new LearningController(
             gson, skills, assistant);
         var catalogController = new CatalogController(gson, roles, stats);
-        var testController = new TestController(gson, jwtService);
+        var testController = testService == null
+            ? new TestController(gson, jwtService)
+            : new TestController(gson, jwtService, skills, testService);
 
         http.exception(IllegalArgumentException.class, (e, req, res) -> {
             res.status(400);

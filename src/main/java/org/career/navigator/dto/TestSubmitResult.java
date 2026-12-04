@@ -9,5 +9,8 @@ public record TestSubmitResult(
     int correctAnswers,
     boolean passed,
     int confirmedLevel,
-    int bestLevel
+    int bestLevel,
+    double score,
+    double maxScore,
+    double percentage
 ) {}

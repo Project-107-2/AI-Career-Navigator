@@ -7,11 +7,22 @@ public record GeneratedTestResponse(
     Long skillId,
     String skillName,
     String difficulty,
-    List<PublicQuestion> questions
+    List<PublicQuestion> questions,
+    double maxScore
 ) {
+    public GeneratedTestResponse {
+        questions = List.copyOf(questions);
+    }
+
     public record PublicQuestion(
         int index,
         String question,
-        List<String> options
-    ) {}
+        List<String> options,
+        String difficulty,
+        double points
+    ) {
+        public PublicQuestion {
+            options = List.copyOf(options);
+        }
+    }
 }

@@ -1,10 +1,8 @@
 package org.career.navigator.controller;
 
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import org.career.navigator.dto.GeneratedTestResponse;
 import org.career.navigator.dto.TestSubmitResult;
 import org.career.navigator.integration.OllamaClient;
 import org.career.navigator.model.Skill;
@@ -12,13 +10,14 @@ import org.career.navigator.repository.SkillCatalog;
 import org.career.navigator.security.JWTService;
 import org.career.navigator.service.SkillTestService;
 import spark.Request;
+import spark.Service;
+import spark.Spark;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-
-import spark.Service;
 
 public class TestController {
 
@@ -30,10 +29,15 @@ public class TestController {
     private final SkillTestService testService;
 
     public TestController(Gson gson, JWTService jwtService) {
+        this(gson, jwtService, initCatalog(), new SkillTestService(new OllamaClient(gson)));
+    }
+
+    public TestController(Gson gson, JWTService jwtService,
+                          SkillCatalog skillCatalog, SkillTestService testService) {
         this.gson = gson;
         this.jwtService = jwtService;
-        this.skillCatalog = initCatalog();
-        this.testService = new SkillTestService(new OllamaClient(gson));
+        this.skillCatalog = skillCatalog;
+        this.testService = testService;
     }
 
     private static SkillCatalog initCatalog() {
@@ -45,57 +49,57 @@ public class TestController {
     }
 
     public void registerRoutes(Service http) {
-        // POST /tests/generate  body: {"skillId": 1, "difficulty": "medium", "questionCount": 5}
+        // Body: {"skillId": 1} or {"skillName": "Java"}.
+        // Legacy difficulty/questionCount fields are accepted but ignored.
         http.post("/ai/tests/generate", (request, response) -> {
             response.type(JSON_UTF8);
-            JsonObject body = gson.fromJson(request.body(), JsonObject.class);
-            if (body == null || (!body.has("skillId") && !body.has("skillName"))) {
-                response.status(400);
-                return gson.toJson(Map.of("message", "Field 'skillId' or 'skillName' is required"));
+            String userKey = resolveUserKey(request);
+            JsonObject body = body(request);
+            if (!body.has("skillId") && !body.has("skillName")) {
+                throw new IllegalArgumentException("Field 'skillId' or 'skillName' is required");
             }
 
-            Optional<Skill> skillOpt = Optional.empty();
+            Optional<Skill> skill;
             if (body.has("skillId")) {
-                skillOpt = skillCatalog.findById(body.get("skillId").getAsLong());
-            } else if (body.has("skillName")) {
-                skillOpt = skillCatalog.normalize(body.get("skillName").getAsString());
+                long skillId = integer(body.get("skillId"), "skillId");
+                skill = skillCatalog.findById(skillId);
+            } else {
+                skill = skillCatalog.normalize(text(body.get("skillName"), "skillName"));
             }
-
-            if (skillOpt.isEmpty()) {
+            if (skill.isEmpty()) {
                 response.status(404);
                 return gson.toJson(Map.of("message", "Skill not found"));
             }
 
-            String difficulty = body.has("difficulty") ? body.get("difficulty").getAsString() : "medium";
-            int count = body.has("questionCount") ? body.get("questionCount").getAsInt() : 5;
-
             try {
-                GeneratedTestResponse generated =
-                    testService.createTest(resolveUserKey(request), skillOpt.get(), difficulty, count);
-                return gson.toJson(generated);
-            } catch (Exception e) {
+                return gson.toJson(testService.createTest(userKey, skill.get()));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                response.status(503);
+                return gson.toJson(Map.of("message", "Test generation was interrupted"));
+            } catch (IOException e) {
                 response.status(502);
                 return gson.toJson(Map.of("message", "Failed to generate test via Ollama: " + e.getMessage()));
             }
         });
 
-        // POST /tests/:testId/submit  body: {"answers": [0, 2, 1, 3, 0]}
+        // Exactly six entries, in the order received; null means unanswered.
+        // Body: {"answers": [0, 2, null, 3, 0, 1]}.
         http.post("/ai/tests/:testId/submit", (request, response) -> {
             response.type(JSON_UTF8);
-            String testId = request.params(":testId");
-            JsonObject body = gson.fromJson(request.body(), JsonObject.class);
-            if (body == null || !body.has("answers") || !body.get("answers").isJsonArray()) {
-                response.status(400);
-                return gson.toJson(Map.of("message", "Array field 'answers' is required"));
+            String userKey = resolveUserKey(request);
+            JsonObject body = body(request);
+            JsonElement input = body.get("answers");
+            if (input == null || !input.isJsonArray()) {
+                throw new IllegalArgumentException("Array field 'answers' is required");
             }
-
             List<Integer> answers = new ArrayList<>();
-            JsonArray arr = body.getAsJsonArray("answers");
-            for (JsonElement el : arr) {
-                answers.add(el.isJsonNull() ? null : el.getAsInt());
+            for (JsonElement value : input.getAsJsonArray()) {
+                answers.add(value.isJsonNull() ? null : integer(value, "answer"));
             }
 
-            TestSubmitResult result = testService.submitAnswers(resolveUserKey(request), testId, answers);
+            TestSubmitResult result = testService.submitAnswers(
+                userKey, request.params(":testId"), answers);
             if (result == null) {
                 response.status(404);
                 return gson.toJson(Map.of("message", "Test session not found or already submitted"));
@@ -103,7 +107,6 @@ public class TestController {
             return gson.toJson(result);
         });
 
-        // GET /tests/results — лучшие подтверждённые уровни пользователя по навыкам
         http.get("/ai/tests/results", (request, response) -> {
             response.type(JSON_UTF8);
             return gson.toJson(Map.of("levels", testService.getBestLevels(resolveUserKey(request))));
@@ -111,13 +114,45 @@ public class TestController {
     }
 
     private String resolveUserKey(Request request) {
-        String authHeader = request.headers("Authorization");
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String email = jwtService.getEmail(authHeader.substring(7));
-            if (email != null && !email.isBlank()) {
-                return email;
+        String email = request.attribute("email");
+        if (email != null && !email.isBlank()) return email;
+
+        String header = request.headers("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            try {
+                email = jwtService.getEmail(header.substring(7));
+            } catch (RuntimeException e) {
+                email = null;
             }
+            if (email != null && !email.isBlank()) return email;
         }
-        return "guest";
+        throw Spark.halt(401, gson.toJson(Map.of("message", "Unauthorized")));
+    }
+
+    private JsonObject body(Request request) {
+        JsonElement value = gson.fromJson(request.body(), JsonElement.class);
+        if (value == null || !value.isJsonObject()) {
+            throw new IllegalArgumentException("Expected a JSON object");
+        }
+        return value.getAsJsonObject();
+    }
+
+    private static String text(JsonElement value, String name) {
+        if (value == null || !value.isJsonPrimitive()
+            || !value.getAsJsonPrimitive().isString() || value.getAsString().isBlank()) {
+            throw new IllegalArgumentException("Expected non-empty string: " + name);
+        }
+        return value.getAsString().trim();
+    }
+
+    private static int integer(JsonElement value, String name) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Expected integer: " + name);
+        }
+        try {
+            return value.getAsBigDecimal().intValueExact();
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw new IllegalArgumentException("Expected integer: " + name);
+        }
     }
 }
