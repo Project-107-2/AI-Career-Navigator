@@ -88,11 +88,18 @@ public class OllamaClient {
         messages.add(message("user", buildUserPrompt(skillName, difficulty, count)));
         body.add("messages", messages);
 
-        HttpRequest request = HttpRequest.newBuilder()
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
             .uri(URI.create(baseUrl + "/api/chat"))
             .timeout(Duration.ofSeconds(120))
             .header("Content-Type", "application/json; charset=UTF-8")
-            .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body))).build();
+            .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body)));
+
+        String tunnelKey = System.getenv("OLLAMA_TUNNEL_KEY");
+        if (tunnelKey != null && !tunnelKey.isBlank()) {
+            requestBuilder.header("X-Token", tunnelKey.trim());
+        }
+
+        HttpRequest request = requestBuilder.build();
 
         HttpResponse<String> response =
             httpClient.send(request, HttpResponse.BodyHandlers.ofString());
