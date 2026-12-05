@@ -26,6 +26,9 @@ public class AccountController {
             var terms = data.get("termsAccepted");
             boolean accepted = terms != null && terms.isJsonPrimitive()
                     && terms.getAsJsonPrimitive().isBoolean() && terms.getAsBoolean();
+            if (terms != null && !accepted) {
+                throw new IllegalArgumentException("Invalid registration data");
+            }
             boolean created = accounts.register(text(data, "name"), text(data, "email"), text(data, "password"),
                     text(data, "passwordConfirmation"), accepted);
             res.status(created ? 201 : 409);

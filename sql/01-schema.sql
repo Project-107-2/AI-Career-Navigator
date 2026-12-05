@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS vacancies (
     source VARCHAR(40) NOT NULL DEFAULT 'trudvsem',
     title VARCHAR(250) NOT NULL,
     employer VARCHAR(250),
+    url TEXT,
     salary_from NUMERIC(12, 2),
     salary_to NUMERIC(12, 2),
     currency VARCHAR(20) NOT NULL DEFAULT 'RUR',

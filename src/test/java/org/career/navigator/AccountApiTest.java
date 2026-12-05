@@ -164,6 +164,52 @@ public class AccountApiTest {
     }
 
     @Test
+    void registersWithoutRecordingConsent() throws Exception {
+        JsonObject data = JsonParser.parseString(signup("without-consent@example.org")).getAsJsonObject();
+        data.remove("termsAccepted");
+        json(request("POST", "/auth/register", data.toString(), null), 201);
+        json(request("POST", "/auth/login", data.toString(), null), 200);
+        try (var db = Database.connect(); var statement = db.createStatement();
+             var row = statement.executeQuery("""
+                 SELECT terms_accepted_at FROM users WHERE email = 'without-consent@example.org'
+                 """)) {
+            assertTrue(row.next());
+            assertNull(row.getObject("terms_accepted_at"));
+        }
+    }
+
+    @Test
+    void listsOnlyTheLatestVacanciesUsedForRoleStatistics() throws Exception {
+        String token = register("vacancy-list@example.org");
+        json(request("GET", "/roles/23/vacancies", "", null), 401);
+        json(request("GET", "/roles/no/vacancies", "", token), 400);
+        json(request("GET", "/roles/99999/vacancies", "", token), 404);
+        assertTrue(json(request("GET", "/roles/22/vacancies", "", token), 200)
+            .getAsJsonArray("vacancies").isEmpty());
+        try (var db = Database.connect(); var statement = db.createStatement()) {
+            statement.executeUpdate("""
+                WITH rows AS (
+                    INSERT INTO vacancies(role_id, external_id, source, title, salary_from, url, fetched_at)
+                    VALUES (23, 'old', 'fixture', 'Старая вакансия', 90000, NULL, now() - interval '1 day'),
+                           (23, 'new', 'fixture', 'Текущая вакансия', 100000, 'https://example.test/jobs/new', now()),
+                           (23, 'unmatched', 'fixture', 'Без совпадений по навыкам', NULL, NULL, now())
+                    RETURNING id, external_id
+                )
+                INSERT INTO vacancy_skills(vacancy_id, skill_id)
+                SELECT id, 1 FROM rows WHERE external_id IN ('old', 'new')
+                """);
+        }
+        var vacancies = json(request("GET", "/roles/23/vacancies", "", token), 200)
+            .getAsJsonArray("vacancies");
+        assertEquals(1, vacancies.size());
+        var vacancy = vacancies.get(0).getAsJsonObject();
+        assertEquals("Текущая вакансия", vacancy.get("title").getAsString());
+        assertEquals(100000, vacancy.get("salaryFrom").getAsInt());
+        assertTrue(vacancy.get("salaryTo").isJsonNull());
+        assertEquals("https://example.test/jobs/new", vacancy.get("url").getAsString());
+    }
+
+    @Test
     void validatesConsentAndProfileAtomically() throws Exception {
         String data = signup("consent@example.org");
         json(request("POST", "/auth/register", data.replace("true", "false"), null), 400);

@@ -2,6 +2,7 @@ package org.career.navigator.controller;
 
 import com.google.gson.Gson;
 import org.career.navigator.service.*;
+import org.career.navigator.repository.PostgresVacancyRepository;
 import org.career.navigator.repository.ProfileCatalogRepository;
 import spark.*;
 import java.util.Map;
@@ -9,6 +10,7 @@ import java.util.Map;
 public class CatalogController {
     private final Gson gson;
     private final ProfileCatalogRepository roles;
+    private final PostgresVacancyRepository vacancies = new PostgresVacancyRepository();
     private final ProgressService progress;
     private final RoleStatsService stats;
 
@@ -29,6 +31,11 @@ public class CatalogController {
         });
         http.get("/roles/:id", (req, res) -> result(roles.detail(id(req.params(":id")))));
         http.get("/roles/:id/stats", (req, res) -> result(stats.find(id(req.params(":id")))));
+        http.get("/roles/:id/vacancies", (req, res) -> {
+            long roleId = id(req.params(":id"));
+            return result(roles.findById(roleId) == null ? null
+                : Map.of("roleId", roleId, "vacancies", vacancies.latestByRole(roleId)));
+        });
         http.get("/match", (req, res) -> result(progress.match(req.attribute("email"), id(req.queryParams("roleId")))));
     }
 

@@ -81,7 +81,8 @@ public class TrudvsemClient {
                 catalog.findIn(text),
                 salaryOrNull(v.path("salary_min")),
                 salaryOrNull(v.path("salary_max")),
-                v.path("currency").asText(null)
+                v.path("currency").asText(null),
+                v.path("vac_url").asText(null)
         );
     }
 

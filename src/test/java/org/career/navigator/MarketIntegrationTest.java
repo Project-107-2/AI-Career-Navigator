@@ -27,7 +27,8 @@ class MarketIntegrationTest {
         var http=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         http.createContext("/vacancies",exchange->{
             var json="""
-                {"results":{"vacancies":[{"vacancy":{"id":"a","job-name":"SQL analyst","salary_min":100,"salary_max":200}},
+                {"results":{"vacancies":[{"vacancy":{"id":"a","job-name":"SQL analyst","salary_min":100,"salary_max":200,
+                    "vac_url":"https://trudvsem.ru/vacancy/card/123/a"}},
                     {"vacancy":{"id":"b","job-name":"SQL","salary_min":50}},
                     {"vacancy":{"id":"c","job-name":"unrelated","salary_max":1000}}]}}
                 """.getBytes();
@@ -45,6 +46,9 @@ class MarketIntegrationTest {
             int count=db.countTotalVacancies();
             db.saveVacancies(role.getId(),"trudvsem",vacancies);
             assertEquals(count,db.countTotalVacancies());
+            var listings=db.latestByRole(role.getId());
+            assertEquals(2,listings.size());
+            assertEquals("https://trudvsem.ru/vacancy/card/123/a",listings.get(1).get("url"));
             db.saveSnapshot(role.getId(),LocalDate.now().minusYears(1),new RoleStats(901L,1,80,"RUR",List.of()));
             db.saveSnapshot(role.getId(),LocalDate.now(),stats);
             assertEquals(stats,db.findLatestSnapshot(901L).orElseThrow());

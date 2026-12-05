@@ -31,6 +31,19 @@ public class PostgresVacancyRepository implements VacancyStorage {
   private static final int MAX_TITLE_LEN = 250;
   private static final int MAX_CURRENCY_LEN = 20;
 
+  public List<Map<String,Object>> latestByRole(long roleId) throws SQLException {
+    // NOW() assigns all vacancies from one synchronization the same transaction timestamp.
+    return Jdbc.rows("""
+        SELECT v.id, v.title, v.employer, v.salary_from AS "salaryFrom",
+               v.salary_to AS "salaryTo", v.currency, v.url
+        FROM vacancies v LEFT JOIN role_market m ON m.role_id = v.role_id
+        WHERE v.role_id = ? AND (m.vacancy_count IS NULL OR m.vacancy_count > 0)
+          AND v.fetched_at = (SELECT max(other.fetched_at) FROM vacancies other WHERE other.role_id = v.role_id)
+          AND EXISTS (SELECT 1 FROM vacancy_skills vs WHERE vs.vacancy_id = v.id)
+        ORDER BY lower(v.title), v.id
+        """, roleId);
+  }
+
   @Override
   public void saveVacancies(Long roleId, String source, List<Vacancy> vacancies) {
     String cleanSource = (source == null || source.isBlank()) ? "trudvsem" : source.trim();
@@ -38,13 +51,14 @@ public class PostgresVacancyRepository implements VacancyStorage {
         "DELETE FROM vacancies WHERE role_id = ? AND source = 'demo'";
     String upsertVacancySql =
         "INSERT INTO vacancies "
-            + "(role_id, external_id, source, title, employer, salary_from, salary_to, currency, fetched_at) "
-            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW()) "
+            + "(role_id, external_id, source, title, employer, salary_from, salary_to, currency, url, fetched_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW()) "
             + "ON CONFLICT (role_id, source, external_id) DO UPDATE SET "
             + "title = EXCLUDED.title, "
             + "salary_from = EXCLUDED.salary_from, "
             + "salary_to = EXCLUDED.salary_to, "
             + "currency = EXCLUDED.currency, "
+            + "url = EXCLUDED.url, "
             + "fetched_at = NOW() "
             + "RETURNING id";
     String deleteSkillsSql = "DELETE FROM vacancy_skills WHERE vacancy_id = ?";
@@ -81,6 +95,7 @@ public class PostgresVacancyRepository implements VacancyStorage {
             upsertVacancy.setString(8, truncate(
                 v.currency() == null || v.currency().isBlank() ? "RUR" : v.currency(),
                 MAX_CURRENCY_LEN));
+            upsertVacancy.setString(9, v.url());
 
             long vacancyDbId;
             try (ResultSet rs = upsertVacancy.executeQuery()) {

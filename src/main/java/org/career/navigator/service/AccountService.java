@@ -26,9 +26,9 @@ public class AccountService {
     public boolean register(String name, String email, String password, String confirmation,
                             boolean termsAccepted) throws SQLException {
         if (name.isBlank() || name.trim().length() > 120 || email.isBlank() || email.trim().length() > 255
-                || password.length() < 8 || !password.equals(confirmation) || !termsAccepted)
+                || password.length() < 8 || !password.equals(confirmation))
             throw new IllegalArgumentException("Invalid registration data");
-        return users.create(name.trim(), normalize(email), hashPassword(password));
+        return users.create(name.trim(), normalize(email), hashPassword(password), termsAccepted);
     }
 
     public String login(String email, String password) throws SQLException {

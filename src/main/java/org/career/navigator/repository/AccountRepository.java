@@ -5,11 +5,11 @@ import java.util.List;
 import java.util.Map;
 
 public class AccountRepository {
-    public boolean create(String name, String email, String hash) throws SQLException {
+    public boolean create(String name, String email, String hash, boolean termsAccepted) throws SQLException {
         return Jdbc.update("""
                 INSERT INTO users(name, email, password_hash, terms_accepted_at)
-                VALUES (?, ?, ?, now()) ON CONFLICT (email) DO NOTHING
-                """, name, email, hash) == 1;
+                VALUES (?, ?, ?, CASE WHEN ? THEN now() END) ON CONFLICT (email) DO NOTHING
+                """, name, email, hash, termsAccepted) == 1;
     }
 
     public String hash(String email) throws SQLException {

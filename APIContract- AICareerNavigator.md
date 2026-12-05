@@ -6,7 +6,7 @@
 
 | Метод и путь | Запрос | Результат |
 |---|---|---|
-| POST /auth/register | `{"name":"Аня","email":"anna@example.org","password":"password1","passwordConfirmation":"password1","termsAccepted":true}` | 201, при занятом email 409 |
+| POST /auth/register | `{"name":"Аня","email":"anna@example.org","password":"password1","passwordConfirmation":"password1"}` | 201, при занятом email 409 |
 | POST /auth/login | email, password | 200, поля `token` и `message`. Неверные данные дают 401 |
 | GET /profile | — | name, email, grade, targetRoleId, targetRoleName, targetRole |
 | PUT /profile | Любая комбинация name, grade и targetRoleId. Например `{"grade":"Junior","targetRoleId":1}`. Значение null снимает цель | 200. Грейды Student, Junior, Middle, Senior |
@@ -41,6 +41,9 @@
 |---|---|
 | GET /roles/:id/stats | roleId, vacancyCount, salaryMedian, currency и skills с count и share. Медиана может быть null |
 | GET /roles/:id/history | roleId, roleName и snapshots по датам |
+| GET /roles/:id/vacancies | roleId и vacancies из последнего сбора. Для каждой вакансии id, title, employer, salaryFrom, salaryTo, currency, url. Если выбранная роль существует и вакансий нет, вернётся пустой массив |
+
+`url` содержит адрес объявления из `vac_url` API «Работа России». У сохранённых вакансий без адреса поле равно `null`. Для существующей базы перед обновлением API примени `sql/07-vacancy-url.sql`. При следующих сборах ссылки будут сохраняться вместе с вакансиями.
 | GET /market/compare | roles с id, name, readiness, snapshotDate, vacancyCount, salaryMedian, salaryGrowth, vacancyGrowth и topSkills. Выберите нужные строки на клиенте |
 | GET /sync/status | Состояние фонового обновления |
 | POST /sync/run | 202 при запуске фонового обновления, 200 если оно уже идёт |

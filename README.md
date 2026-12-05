@@ -11,12 +11,12 @@ docker compose up -d --build
 curl http://localhost:4567/health
 ```
 
-Контейнер PostgreSQL 18 выполняет файлы из `sql/` при первом запуске с пустым томом. `01-schema.sql` и `05-learning-schema.sql` задают структуру данных (DDL). `02-seed.sql` и `06-learning-seed.sql` наполняют справочники и добавляют демонстрационные данные (DML). `03-team-queries.sql` содержит запросы команды, `04-consent.sql` добавляет согласие и поддерживает перенос текстовой цели из ранней схемы.
+Контейнер PostgreSQL 18 выполняет файлы из `sql/` при первом запуске с пустым томом. `01-schema.sql` и `05-learning-schema.sql` задают структуру данных (DDL). `02-seed.sql` и `06-learning-seed.sql` наполняют справочники и добавляют демонстрационные данные (DML). `03-team-queries.sql` содержит запросы команды, `04-consent.sql` добавляет согласие и поддерживает перенос текстовой цели из ранней схемы. `07-vacancy-url.sql` добавляет поле для ссылки на исходное объявление.
 
 Для существующей базы с каталогами сделайте резервную копию и примените обновления к работающему сервису postgres:
 
 ```bash
-docker compose exec -T postgres sh -ec 'for f in /docker-entrypoint-initdb.d/0[456]-*.sql; do psql -v ON_ERROR_STOP=1 -1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "$f"; done'
+docker compose exec -T postgres sh -ec 'for f in /docker-entrypoint-initdb.d/0[4567]-*.sql; do psql -v ON_ERROR_STOP=1 -1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "$f"; done'
 ```
 
 Для запуска из IDE оставьте PostgreSQL в Docker, передайте настройки из `.env` и запустите `org.career.navigator.Main`. Переменные DB_PORT и API_PORT задают опубликованные Docker-порты. По умолчанию это 5432 и 4567.
